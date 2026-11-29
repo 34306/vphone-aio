@@ -147,6 +147,22 @@ else
     echo "[1/4] vphone-cli/ already exists, skipping merge & extraction."
 fi
 
+# ── Apply patches (iPhone screen in a window, mouse as touch) ────
+# See docs/virtual-display-and-touch.md. Safe on every run: a patch
+# that is already applied is skipped.
+for p in "$SCRIPT_DIR"/patches/*.patch; do
+    [ -e "$p" ] || continue
+    name="$(basename "$p")"
+    if patch -d "$PROJECT" -p1 -R -s -f --dry-run < "$p" >/dev/null 2>&1; then
+        echo "       Patch $name: already applied"
+    elif patch -d "$PROJECT" -p1 -N -s --dry-run < "$p" >/dev/null 2>&1; then
+        patch -d "$PROJECT" -p1 -N -s < "$p"
+        echo "       Patch $name: applied"
+    else
+        echo "WARNING: patch $name does not apply cleanly; starting without it."
+    fi
+done
+
 echo ""
 
 # ── Start iproxy tunnels ─────────────────────────────────────────
@@ -166,6 +182,7 @@ echo "[4/4] Building and booting the VM ..."
 echo ""
 echo "=========================================="
 echo ""
+echo "  Screen          : a window opens (click = tap, drag = swipe)"
 echo "  Connect via VNC : vnc://127.0.0.1:5901"
 echo "  Connect via SSH : ssh -p 22222 root@127.0.0.1"
 echo ""

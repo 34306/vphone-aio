@@ -23,7 +23,7 @@ Do this step by step:
 6. Make sure your device has more than 128GB free (recommended)
 7. Wait until it merges. When done, it will extract the whole folder (about 15 minutes)
 8. You can remove `.git` and the split files once the merge is done
-9. Connect VNC (using RealVNC or Screen Sharing): `vnc://127.0.0.1:5901`
+9. A window with the iPhone screen opens. Click to tap, drag to swipe. VNC still works too (RealVNC or Screen Sharing): `vnc://127.0.0.1:5901`. See [docs/virtual-display-and-touch.md](docs/virtual-display-and-touch.md) for how the window was fixed.
 10. Enjoy!
 
 ## SHA-256 Checksums

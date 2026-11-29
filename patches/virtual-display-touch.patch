@@ -1,0 +1,243 @@
+diff -ru a/Sources/vphone-cli/VPhoneCLI.swift b/Sources/vphone-cli/VPhoneCLI.swift
+--- a/Sources/vphone-cli/VPhoneCLI.swift
++++ b/Sources/vphone-cli/VPhoneCLI.swift
+@@ -124,7 +124,21 @@
+             // GUI: show VM window with touch support
+             let windowController = VPhoneWindowController()
+             windowController.showWindow(for: vm.virtualMachine)
++
++            // Without AppKit's event loop the window draws but never receives
++            // mouse or keyboard events. NSApp.run() is handed to the main run
++            // loop rather than called here: this is a main-actor job, and
++            // blocking it would stall the main queue the VM and the await
++            // below depend on. Nested in the main run loop, NSApp.run() keeps
++            // servicing that queue, so the await still returns when the VM
++            // stops.
++            CFRunLoopPerformBlock(CFRunLoopGetMain(), CFRunLoopMode.commonModes.rawValue) {
++                NSApplication.shared.run()
++            }
++            CFRunLoopWakeUp(CFRunLoopGetMain())
++
+             await vm.waitUntilStopped()
++            Foundation.exit(0)
+         }
+     }
+ }
+diff -ru a/Sources/vphone-cli/VPhoneVMWindow.swift b/Sources/vphone-cli/VPhoneVMWindow.swift
+--- a/Sources/vphone-cli/VPhoneVMWindow.swift
++++ b/Sources/vphone-cli/VPhoneVMWindow.swift
+@@ -12,122 +12,93 @@
+ 
+ class VPhoneVMView: VZVirtualMachineView {
+     var currentTouchSwipeAim: Int64 = 0
++    private var loggedTouchResult = false
+ 
++    // A click that activates the window is also a touch.
++    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
++
++    // Each handler returns true when it sent a touch. Only when it did not is
++    // the event passed to VZVirtualMachineView: its own mouse handling grabs
++    // the mouse for a pointer, which swallows the drag and mouse-up a touch
++    // needs (vphone 2.x does the same: touch sent, no super call).
++
+     // 1. Mouse dragged -> touch phase 1 (moving)
+     override func mouseDragged(with event: NSEvent) {
+-        handleMouseDragged(event)
+-        super.mouseDragged(with: event)
++        if !sendTouch(phase: 1, event: event, fingers: 1, newGesture: false) {
++            super.mouseDragged(with: event)
++        }
+     }
+ 
+-    private func handleMouseDragged(_ event: NSEvent) {
+-        guard let vm = self.virtualMachine,
+-              let devices = VPhoneGetMultiTouchDevices(vm),
+-              devices.count > 0 else { return }
+-
+-        let normalized = normalizeCoordinate(event.locationInWindow)
+-        let swipeAim = self.currentTouchSwipeAim
+-
+-        guard let touch = VPhoneCreateTouch(0, 1, normalized.point, Int(swipeAim), event.timestamp) else { return }
+-        guard let touchEvent = VPhoneCreateMultiTouchEvent([touch]) else { return }
+-
+-        let device = devices[0]
+-        VPhoneSendMultiTouchEvents(device, [touchEvent])
+-    }
+-
+     // 2. Mouse down -> touch phase 0 (began)
+     override func mouseDown(with event: NSEvent) {
+-        handleMouseDown(event)
+-        super.mouseDown(with: event)
++        window?.makeFirstResponder(self)
++        if !sendTouch(phase: 0, event: event, fingers: 1, newGesture: true) {
++            super.mouseDown(with: event)
++        }
+     }
+ 
+-    private func handleMouseDown(_ event: NSEvent) {
+-        guard let vm = self.virtualMachine,
+-              let devices = VPhoneGetMultiTouchDevices(vm),
+-              devices.count > 0 else { return }
+-
+-        let normalized = normalizeCoordinate(event.locationInWindow)
+-        let localPoint = self.convert(event.locationInWindow, from: nil)
+-        let edgeResult = hitTestEdge(at: localPoint)
+-        self.currentTouchSwipeAim = Int64(edgeResult)
+-
+-        guard let touch = VPhoneCreateTouch(0, 0, normalized.point, edgeResult, event.timestamp) else { return }
+-        guard let touchEvent = VPhoneCreateMultiTouchEvent([touch]) else { return }
+-
+-        let device = devices[0]
+-        VPhoneSendMultiTouchEvents(device, [touchEvent])
+-    }
+-
+     // 3. Right mouse down -> two-finger touch began
+     override func rightMouseDown(with event: NSEvent) {
+-        handleRightMouseDown(event)
+-        super.rightMouseDown(with: event)
++        if !sendTouch(phase: 0, event: event, fingers: 2, newGesture: true) {
++            super.rightMouseDown(with: event)
++        }
+     }
+ 
+-    private func handleRightMouseDown(_ event: NSEvent) {
+-        guard let vm = self.virtualMachine,
+-              let devices = VPhoneGetMultiTouchDevices(vm),
+-              devices.count > 0 else { return }
+-
+-        let normalized = normalizeCoordinate(event.locationInWindow)
+-        guard !normalized.isInvalid else { return }
+-
+-        let localPoint = self.convert(event.locationInWindow, from: nil)
+-        let edgeResult = hitTestEdge(at: localPoint)
+-        self.currentTouchSwipeAim = Int64(edgeResult)
+-
+-        guard let touch = VPhoneCreateTouch(0, 0, normalized.point, edgeResult, event.timestamp),
+-              let touch2 = VPhoneCreateTouch(1, 0, normalized.point, edgeResult, event.timestamp) else { return }
+-        guard let touchEvent = VPhoneCreateMultiTouchEvent([touch, touch2]) else { return }
+-
+-        let device = devices[0]
+-        VPhoneSendMultiTouchEvents(device, [touchEvent])
+-    }
+-
+     // 4. Mouse up -> touch phase 3 (ended)
+     override func mouseUp(with event: NSEvent) {
+-        handleMouseUp(event)
+-        super.mouseUp(with: event)
++        if !sendTouch(phase: 3, event: event, fingers: 1, newGesture: false) {
++            super.mouseUp(with: event)
++        }
+     }
+ 
+-    private func handleMouseUp(_ event: NSEvent) {
+-        guard let vm = self.virtualMachine,
+-              let devices = VPhoneGetMultiTouchDevices(vm),
+-              devices.count > 0 else { return }
+-
+-        let normalized = normalizeCoordinate(event.locationInWindow)
+-        let swipeAim = self.currentTouchSwipeAim
+-
+-        guard let touch = VPhoneCreateTouch(0, 3, normalized.point, Int(swipeAim), event.timestamp) else { return }
+-        guard let touchEvent = VPhoneCreateMultiTouchEvent([touch]) else { return }
+-
+-        let device = devices[0]
+-        VPhoneSendMultiTouchEvents(device, [touchEvent])
+-    }
+-
+     // 5. Right mouse up -> two-finger touch ended
+     override func rightMouseUp(with event: NSEvent) {
+-        handleRightMouseUp(event)
+-        super.rightMouseUp(with: event)
++        if !sendTouch(phase: 3, event: event, fingers: 2, newGesture: false) {
++            super.rightMouseUp(with: event)
++        }
+     }
+ 
+-    private func handleRightMouseUp(_ event: NSEvent) {
++    private func sendTouch(phase: Int, event: NSEvent, fingers: Int, newGesture: Bool) -> Bool {
+         guard let vm = self.virtualMachine,
+               let devices = VPhoneGetMultiTouchDevices(vm),
+-              devices.count > 0 else { return }
++              devices.count > 0 else {
++            logTouchResultOnce("no multi-touch device on the VM; mouse goes to VZVirtualMachineView")
++            return false
++        }
+ 
+         let normalized = normalizeCoordinate(event.locationInWindow)
+-        guard !normalized.isInvalid else { return }
++        guard !normalized.isInvalid else { return false }
+ 
+-        let swipeAim = self.currentTouchSwipeAim
++        if newGesture {
++            let localPoint = self.convert(event.locationInWindow, from: nil)
++            self.currentTouchSwipeAim = Int64(hitTestEdge(at: localPoint))
++        }
++        let swipeAim = Int(self.currentTouchSwipeAim)
+ 
+-        guard let touch = VPhoneCreateTouch(0, 3, normalized.point, Int(swipeAim), event.timestamp),
+-              let touch2 = VPhoneCreateTouch(1, 3, normalized.point, Int(swipeAim), event.timestamp) else { return }
+-        guard let touchEvent = VPhoneCreateMultiTouchEvent([touch, touch2]) else { return }
++        var touches: [Any] = []
++        for index in 0..<fingers {
++            guard let touch = VPhoneCreateTouch(index, phase, normalized.point, swipeAim, event.timestamp) else {
++                logTouchResultOnce("could not create _VZTouch")
++                return false
++            }
++            touches.append(touch)
++        }
++        guard let touchEvent = VPhoneCreateMultiTouchEvent(touches) else {
++            logTouchResultOnce("could not create _VZMultiTouchEvent")
++            return false
++        }
+ 
+-        let device = devices[0]
+-        VPhoneSendMultiTouchEvents(device, [touchEvent])
++        VPhoneSendMultiTouchEvents(devices[0], [touchEvent])
++        logTouchResultOnce("first touch sent (phase \(phase) at \(normalized.point))")
++        return true
+     }
+ 
++    private func logTouchResultOnce(_ message: String) {
++        guard !loggedTouchResult else { return }
++        loggedTouchResult = true
++        NSLog("[vphone] touch: %@", message)
++    }
++
+     // MARK: - Coordinate normalization
+ 
+     func normalizeCoordinate(_ point: CGPoint) -> NormalizedResult {
+@@ -199,18 +170,12 @@
+ 
+     @MainActor
+     func showWindow(for vm: VZVirtualMachine) {
+-        let vmView: NSView
+-        if #available(macOS 16.0, *) {
+-            let view = VZVirtualMachineView()
+-            view.virtualMachine = vm
+-            view.capturesSystemKeys = true
+-            vmView = view
+-        } else {
+-            let view = VPhoneVMView()
+-            view.virtualMachine = vm
+-            view.capturesSystemKeys = true
+-            vmView = view
+-        }
++        // Always use the touch-translating view: the stock VZVirtualMachineView
++        // does not turn mouse clicks into touches for this guest on macOS 26.
++        let view = VPhoneVMView()
++        view.virtualMachine = vm
++        view.capturesSystemKeys = true
++        let vmView: NSView = view
+ 
+         let pixelWidth: CGFloat = 1179
+         let pixelHeight: CGFloat = 2556
+diff -ru a/boot.sh b/boot.sh
+--- a/boot.sh
++++ b/boot.sh
+@@ -15,5 +15,4 @@
+     --stop-on-panic \
+     --stop-on-fatal-error \
+     --sep-rom ./VM/AVPSEPBooter.vresearch1.bin \
+-    --sep-storage ./VM/SEPStorage \
+-    --no-graphics
++    --sep-storage ./VM/SEPStorage
